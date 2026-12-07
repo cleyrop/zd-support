@@ -42,6 +42,10 @@ def stage(target):
     root.mkdir(parents=True)
     shutil.copy2(Path("target") / target / "release/zd-support", root / "zd-support")
     (root / "zd-support").chmod(0o755)
+    if "apple" in target:
+        # Since Rust 1.99, rustc's bundled rust-objcopy cannot load libLLVM on macOS,
+        # so `strip = true` only warns and leaves ~2 MB of symbols. Strip before signing.
+        subprocess.run(["/usr/bin/strip", "-x", str(root / "zd-support")], check=True)
     for name in ("LICENSE", "README.md"):
         shutil.copy2(name, root / name)
     result = subprocess.run(

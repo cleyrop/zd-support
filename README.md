@@ -27,7 +27,7 @@ par `x86_64`. Pour Linux, choisir l’archive `*-unknown-linux-gnu.tar.gz` puis
 utiliser `tar -xzf ARCHIVE`. Les archives incluent les licences des dépendances
 et les sources correspondantes des dépendances MPL.
 
-Pour compiler depuis les sources : Rust 1.90.0, épinglé dans `rust-toolchain.toml`.
+Pour compiler depuis les sources : Rust 1.100.0, épinglé dans `rust-toolchain.toml`.
 Un navigateur est nécessaire uniquement pour le mode OAuth facultatif.
 
 ```sh
