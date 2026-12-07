@@ -19,6 +19,11 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.validate_tag(bad, "0.3.5")
 
+    def test_release_rejects_prerelease_tags_that_self_update_would_refuse(self):
+        for version in ("1.0.0-rc.1", "1.0.0-beta"):
+            with self.assertRaises(ValueError):
+                release.validate_tag(f"v{version}", version)
+
     def test_release_requires_exactly_four_platforms(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(release, "version", return_value="0.3.5"):
             root = Path(tmp)

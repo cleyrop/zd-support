@@ -23,7 +23,11 @@ def version():
 
 
 def validate_tag(tag, expected):
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", tag) or tag != f"v{expected}":
+    # Publishing marks the release as latest, and self-update only accepts stable
+    # versions: a prerelease tag would break self-update for every installation.
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("Release tags must be stable vMAJOR.MINOR.PATCH versions")
+    if tag != f"v{expected}":
         raise ValueError("Tag must match the Cargo.toml version exactly")
 
 
