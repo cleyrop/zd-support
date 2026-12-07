@@ -13,6 +13,7 @@ use comfy_table::{ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
+    ops::ControlFlow,
     path::PathBuf,
     thread,
     time::Duration,
@@ -241,25 +242,25 @@ fn run_with_portal(cli: Cli, portal: Url) -> Result<()> {
     );
     let storage = session::Storage::new(cli.state_dir, &portal)?;
     if let Command::Watch { id, interval } = &cli.command {
-        let mut previous = Value::Null;
-        loop {
-            // Release the lock between polls so another command can reply.
-            let value = {
-                let _lock = storage.lock()?;
-                let api = api::Api::load(&storage, &portal)?;
-                api.ticket("GET", &format!("/api/v2/requests/{id}.json"), None)?
-            };
-            if value != previous {
+        return watch(
+            &storage,
+            &portal,
+            *id,
+            Duration::from_secs(*interval),
+            |value| {
                 if cli.json {
-                    writeln!(io::stdout(), "{}", serde_json::to_string(&value)?)?;
+                    writeln!(io::stdout(), "{}", serde_json::to_string(value)?)?;
                 } else {
-                    display(&value, false, cli.color)?;
+                    display(value, false, cli.color)?;
                 }
                 io::stdout().flush()?;
-                previous = value;
-            }
-            thread::sleep(Duration::from_secs(*interval));
-        }
+                Ok(())
+            },
+            |delay| {
+                thread::sleep(delay);
+                ControlFlow::Continue(())
+            },
+        );
     }
     let _lock = storage.lock()?;
     let value = match cli.command {
@@ -376,6 +377,82 @@ fn run_with_portal(cli: Cli, portal: Url) -> Result<()> {
     } else {
         result
     }
+}
+
+const WATCH_LOCK_RETRY: Duration = Duration::from_secs(1);
+const WATCH_MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
+
+/// Poll a request until `sleep` breaks, emitting it initially and on every change.
+/// Temporary failures (busy session, network, 429, 5xx) are retried with backoff;
+/// anything retrying cannot fix (401, 403, bad response) stops the watch.
+fn watch(
+    storage: &session::Storage,
+    portal: &Url,
+    id: u64,
+    interval: Duration,
+    mut emit: impl FnMut(&Value) -> Result<()>,
+    mut sleep: impl FnMut(Duration) -> ControlFlow<()>,
+) -> Result<()> {
+    let mut previous = Value::Null;
+    let mut failures = 0;
+    loop {
+        // Release the lock between polls so another command can reply.
+        let poll = storage.lock().and_then(|_lock| {
+            api::Api::load(storage, portal)?.ticket(
+                "GET",
+                &format!("/api/v2/requests/{id}.json"),
+                None,
+            )
+        });
+        let delay = match poll {
+            Ok(value) => {
+                failures = 0;
+                if value != previous {
+                    emit(&value)?;
+                    previous = value;
+                }
+                interval
+            }
+            // Another command (e.g. a reply) holds the session: poll again shortly.
+            Err(error) if session_busy(&error) => WATCH_LOCK_RETRY,
+            Err(error) => {
+                let Some(delay) = watch_retry_delay(&error, interval, failures) else {
+                    return Err(error);
+                };
+                failures += 1;
+                eprintln!(
+                    "watch: temporary failure, retrying in {}s: {error:#}",
+                    delay.as_secs()
+                );
+                delay
+            }
+        };
+        if sleep(delay).is_break() {
+            return Ok(());
+        }
+    }
+}
+
+fn session_busy(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<std::fs::TryLockError>(),
+        Some(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+fn watch_retry_delay(error: &anyhow::Error, interval: Duration, failures: u32) -> Option<Duration> {
+    let backoff = interval
+        .saturating_mul(1 << failures.min(6))
+        .min(WATCH_MAX_BACKOFF);
+    if let Some(http) = error.downcast_ref::<api::HttpError>() {
+        return http
+            .is_temporary()
+            .then(|| backoff.max(http.retry_after.unwrap_or_default()));
+    }
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_request())
+        .then_some(backoff)
 }
 
 // Strip terminal control characters from untrusted ticket text.
@@ -584,6 +661,66 @@ mod tests {
                 .contains("does not allow")
         );
     }
+    #[test]
+    fn watch_survives_busy_sessions_and_temporary_errors_then_stops_on_auth_failure() {
+        use crate::test_support::{Response, Server};
+        let mut step = 0;
+        let server = Server::new(move |request, _| {
+            assert_eq!(request.path, "/api/v2/requests/42.json");
+            step += 1;
+            match step {
+                1 => Response {
+                    status: 429,
+                    headers: vec![("Retry-After".into(), "120".into())],
+                    body: String::new(),
+                },
+                2 => Response {
+                    status: 503,
+                    headers: vec![],
+                    body: "<html>maintenance</html>".into(),
+                },
+                3 | 4 => Response::json(json!({"request": {"id": 42, "status": "open"}})),
+                _ => Response {
+                    status: 401,
+                    headers: vec![],
+                    body: "{}".into(),
+                },
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let storage = session::Storage::new(Some(temp.path().into()), &server.url).unwrap();
+        storage
+            .save(
+                &session::Session::basic(&server.url, "test@example.com".into(), "fake".into())
+                    .unwrap(),
+            )
+            .unwrap();
+        // A concurrent command holds the session during the first poll.
+        let mut held = Some(storage.lock().unwrap());
+        let mut emitted = Vec::new();
+        let mut delays = Vec::new();
+        let error = watch(
+            &storage,
+            &server.url,
+            42,
+            Duration::from_secs(10),
+            |value| {
+                emitted.push(value.clone());
+                Ok(())
+            },
+            |delay| {
+                held.take();
+                delays.push(delay.as_secs());
+                ControlFlow::Continue(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("401"), "{error:#}");
+        // Busy lock, Retry-After, exponential backoff, then the normal interval.
+        assert_eq!(delays, [1, 120, 20, 10, 10]);
+        assert_eq!(emitted, [json!({"request": {"id": 42, "status": "open"}})]);
+    }
+
     #[test]
     fn rejects_unsafe_portals() {
         for url in [

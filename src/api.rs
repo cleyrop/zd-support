@@ -3,10 +3,41 @@ use crate::{
     session::{Session, Storage},
 };
 use anyhow::{Context, Result, bail};
-use reqwest::{Method, blocking::Client};
+use reqwest::{Method, StatusCode, blocking::Client};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashSet};
+use std::{cell::RefCell, collections::HashSet, fmt, time::Duration};
 use url::Url;
+
+/// An HTTP response the API rejected, kept typed so callers can tell
+/// temporary failures (429, 5xx) from ones that retrying cannot fix.
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: StatusCode,
+    pub retry_after: Option<Duration>,
+    message: String,
+}
+
+impl HttpError {
+    fn new(status: StatusCode, message: String) -> Self {
+        Self {
+            status,
+            retry_after: None,
+            message,
+        }
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        self.status == StatusCode::TOO_MANY_REQUESTS || self.status.is_server_error()
+    }
+}
+
+impl fmt::Display for HttpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HttpError {}
 
 pub struct Api<'a> {
     client: Client,
@@ -165,8 +196,7 @@ impl<'a> Api<'a> {
             .headers()
             .get("Retry-After")
             .and_then(|v| v.to_str().ok())
-            .unwrap_or("unspecified")
-            .to_owned();
+            .map(str::to_owned);
         if status.as_u16() == 401 {
             if basic.is_some() {
                 bail!(
@@ -185,8 +215,19 @@ impl<'a> Api<'a> {
                 "HTTP 403: access denied (permissions, OAuth scopes or unverified email). Try login again"
             );
         }
-        if status.as_u16() == 429 {
-            bail!("HTTP 429: rate limited; Retry-After: {retry_after}");
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let mut error = HttpError::new(
+                status,
+                format!(
+                    "HTTP 429: rate limited; Retry-After: {}",
+                    retry_after.as_deref().unwrap_or("unspecified")
+                ),
+            );
+            // Only the delay-seconds form; an HTTP-date falls back to the caller's backoff.
+            error.retry_after = retry_after
+                .and_then(|v| v.trim().parse().ok())
+                .map(Duration::from_secs);
+            return Err(error.into());
         }
         if status.is_redirection() {
             bail!("HTTP {status}: redirect refused; run login again or check --portal");
@@ -196,7 +237,9 @@ impl<'a> Api<'a> {
         } else {
             ""
         };
-        let value: Value = response.json().with_context(|| format!("HTTP {status}: expected a JSON API response (possible login page or proxy challenge){uncertain}"))?;
+        let value: Value = response.json().map_err(|e| {
+            anyhow::Error::from(e).context(HttpError::new(status, format!("HTTP {status}: expected a JSON API response (possible login page or proxy challenge){uncertain}")))
+        })?;
         if !status.is_success() {
             let detail = serde_json::to_string(&value)?;
             let detail: String = detail.chars().take(1500).collect();
@@ -205,7 +248,7 @@ impl<'a> Api<'a> {
             } else {
                 ""
             };
-            bail!("HTTP {status}: {detail}{hint}");
+            return Err(HttpError::new(status, format!("HTTP {status}: {detail}{hint}")).into());
         }
         Ok(value)
     }

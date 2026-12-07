@@ -285,7 +285,12 @@ ressources concernées et diagnostic. Les pièces jointes ne sont pas implément
   Un HTTP 403 peut signaler des droits/scopes insuffisants ou un e-mail non vérifié.
   Un 429 indique le `Retry-After` reçu.
 - Un verrou empêche la rotation concurrente des jetons. `watch` libère ce verrou
-  entre les sondages afin que les autres commandes puissent agir.
+  entre les sondages afin que les autres commandes puissent agir ; si une autre
+  commande le détient, `watch` réessaie une seconde plus tard.
+- `watch` survit aux erreurs temporaires (réseau, HTTP 429 et 5xx) : il les signale
+  sur stderr et réessaie avec un délai doublé à chaque échec (au plus 15 minutes,
+  au moins le `Retry-After` reçu). Il s’arrête sur une erreur que réessayer ne
+  corrigerait pas (401, 403, réponse inattendue).
 - Les redirections HTTP et les liens de pagination vers une autre origine sont
   refusés ; seuls Requests et Users/Me sont utilisés pour les appels métier.
 
