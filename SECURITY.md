@@ -1,8 +1,9 @@
 # Sécurité
 
-Signaler une vulnérabilité via l’onglet Security du dépôt, avec le signalement
-privé GitHub. Ne pas publier de mot de passe, de jeton ou de contenu de ticket
-dans une issue publique. Ne pas joindre de fichier `session.json`.
+Signaler une vulnérabilité à `security@cleyrop.com`, ou par le signalement privé
+GitHub (onglet Security de `cleyrop/zd-support`), jamais dans une issue publique.
+Décrire le problème, les étapes pour le reproduire et la version concernée.
+Ne joindre ni mot de passe, ni jeton, ni contenu de ticket, ni fichier `session.json`.
 
 La version publiée la plus récente est prise en charge. Les correctifs sont
 distribués dans une nouvelle version ; les anciens actifs ne sont pas remplacés.

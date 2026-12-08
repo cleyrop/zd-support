@@ -10,6 +10,9 @@
 CLI Rust pour l’API Requests de Zendesk. Portail par défaut :
 `https://support.outscale.com`.
 
+Code source : [code.cleyrop.tech/zd-support](https://code.cleyrop.tech/zd-support),
+sous licence MIT. Contributions : voir [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Installation
 
 Les [releases GitHub](https://github.com/cleyrop/zd-support/releases) contiennent
