@@ -1,0 +1,53 @@
+# Native Forge CI for zd-support (schema 2, Rust 1.100.0)
+# - [cargo]: format, clippy and tests, planned by Forge's Cargo model
+# - [jobs.gitleaks]: required secret scan for public repository landings
+# - [jobs.cargo-deny]: dependency advisories, licences and sources
+# - [jobs.release-tooling]: regression tests of the release scripts
+# Releases stay on GitHub: a `forge tag create` tag reaches the GitHub copy
+# through the push mirror, and the copy's Release workflow builds, signs,
+# notarises and publishes it (CONTRIBUTING.md).
+schema = 2
+
+[variables]
+CARGO_HOME = "$CI_PROJECT_DIR/.cache/forge-cargo"
+
+[cargo]
+workspace = ""
+checks = ["format", "clippy", "tests"]
+reads = ["crates:public", "rust:dist"]
+tests_warm = ["target", ".cache/forge-cargo/registry"]
+
+[cargo.job]
+image = "$CLEYROP_REGISTRY/external/library/rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67"
+script = [
+  "rustup component add clippy rustfmt",
+  "{argv}",
+]
+
+[cargo.tests]
+image = "$CLEYROP_REGISTRY/external/library/rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67"
+script = ["{argv}"]
+
+# Required secret scan for every change on a published repository (PUBLIC-FORGE.md §6.5).
+[jobs.gitleaks]
+inputs = ["**"]
+image = { name = "$CLEYROP_REGISTRY/external/zricethezav/gitleaks:v8.24.2@sha256:b5918eb91b8d2473cec722f066abb4352e4ffdc4ec9f4283ec143aba9ec9ebc4", entrypoint = [""] }
+script = [
+  "gitleaks detect --source . --no-banner --redact --log-opts=HEAD",
+]
+
+[jobs.cargo-deny]
+inputs = ["Cargo.toml", "Cargo.lock", "deny.toml"]
+reads = ["crates:public", "rust:dist", "git:rustsec-advisory-db"]
+image = "$CLEYROP_REGISTRY/external/library/rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67"
+script = [
+  "cargo install --locked cargo-deny@0.20.2",
+  "cargo deny --locked check advisories licenses sources",
+]
+
+[jobs.release-tooling]
+inputs = ["Cargo.toml", "scripts/**"]
+image = "$CLEYROP_REGISTRY/external/library/python:3.13.16-slim-bookworm@sha256:a1165e272e578941b84abc79e4ab38a0305cd12803a5c4247979ac7655f4d641"
+script = [
+  "python3 -m unittest discover -s scripts -p 'test_*.py' -v",
+]
