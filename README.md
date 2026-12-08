@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-dark.svg">
+    <img alt="zd-support" src="assets/logo/logo-light.svg" width="320">
+  </picture>
+</p>
+
 # zd-support
 
 CLI Rust pour l’API Requests de Zendesk. Portail par défaut :
