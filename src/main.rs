@@ -383,8 +383,10 @@ const WATCH_LOCK_RETRY: Duration = Duration::from_secs(1);
 const WATCH_MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 
 /// Poll a request until `sleep` breaks, emitting it initially and on every change.
-/// Temporary failures (busy session, network, 429, 5xx) are retried with backoff;
-/// anything retrying cannot fix (401, 403, bad response) stops the watch.
+/// Once a first poll has succeeded, temporary failures (network, 429, 5xx) are
+/// retried with backoff; anything retrying cannot fix (401, 403, bad response)
+/// stops the watch. A failure before the first success stops it too, so a wrong
+/// portal or ticket fails at once. A busy session is polled again every second.
 fn watch(
     storage: &session::Storage,
     portal: &Url,
@@ -395,6 +397,7 @@ fn watch(
 ) -> Result<()> {
     let mut previous = Value::Null;
     let mut failures = 0;
+    let mut busy_reported = false;
     loop {
         // Release the lock between polls so another command can reply.
         let poll = storage.lock().and_then(|_lock| {
@@ -407,6 +410,7 @@ fn watch(
         let delay = match poll {
             Ok(value) => {
                 failures = 0;
+                busy_reported = false;
                 if value != previous {
                     emit(&value)?;
                     previous = value;
@@ -414,9 +418,20 @@ fn watch(
                 interval
             }
             // Another command (e.g. a reply) holds the session: poll again shortly.
-            Err(error) if session_busy(&error) => WATCH_LOCK_RETRY,
+            Err(error) if session_busy(&error) => {
+                if !busy_reported {
+                    eprintln!("watch: another zd-support command is using the session; waiting");
+                    busy_reported = true;
+                }
+                WATCH_LOCK_RETRY
+            }
             Err(error) => {
-                let Some(delay) = watch_retry_delay(&error, interval, failures) else {
+                let delay = if previous.is_null() {
+                    None
+                } else {
+                    watch_retry_delay(&error, interval, failures)
+                };
+                let Some(delay) = delay else {
                     return Err(error);
                 };
                 failures += 1;
@@ -445,13 +460,26 @@ fn watch_retry_delay(error: &anyhow::Error, interval: Duration, failures: u32) -
         .saturating_mul(1 << failures.min(6))
         .min(WATCH_MAX_BACKOFF);
     if let Some(http) = error.downcast_ref::<api::HttpError>() {
-        return http
-            .is_temporary()
-            .then(|| backoff.max(http.retry_after.unwrap_or_default()));
+        return http.is_temporary().then(|| {
+            backoff
+                .max(http.retry_after.unwrap_or_default())
+                .min(WATCH_MAX_BACKOFF)
+        });
     }
     error
-        .downcast_ref::<reqwest::Error>()
-        .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_request())
+        .chain()
+        .filter_map(|e| e.downcast_ref::<reqwest::Error>())
+        .any(|e| {
+            e.is_timeout()
+                || e.is_connect()
+                || e.is_request()
+                || e.is_body()
+                // A body cut while read surfaces as a decode error over an I/O error;
+                // a body that is not JSON (a login page) has no I/O source and stays fatal.
+                || (e.is_decode()
+                    && std::iter::successors(std::error::Error::source(e), |s| s.source())
+                        .any(|s| s.is::<io::Error>()))
+        })
         .then_some(backoff)
 }
 
@@ -661,32 +689,17 @@ mod tests {
                 .contains("does not allow")
         );
     }
-    #[test]
-    fn watch_survives_busy_sessions_and_temporary_errors_then_stops_on_auth_failure() {
-        use crate::test_support::{Response, Server};
-        let mut step = 0;
-        let server = Server::new(move |request, _| {
+    fn watch_server(responses: Vec<crate::test_support::Response>) -> crate::test_support::Server {
+        let mut responses = responses.into_iter();
+        crate::test_support::Server::new(move |request, _| {
             assert_eq!(request.path, "/api/v2/requests/42.json");
-            step += 1;
-            match step {
-                1 => Response {
-                    status: 429,
-                    headers: vec![("Retry-After".into(), "120".into())],
-                    body: String::new(),
-                },
-                2 => Response {
-                    status: 503,
-                    headers: vec![],
-                    body: "<html>maintenance</html>".into(),
-                },
-                3 | 4 => Response::json(json!({"request": {"id": 42, "status": "open"}})),
-                _ => Response {
-                    status: 401,
-                    headers: vec![],
-                    body: "{}".into(),
-                },
-            }
-        });
+            responses.next().expect("unexpected extra poll")
+        })
+    }
+
+    fn watch_storage(
+        server: &crate::test_support::Server,
+    ) -> (tempfile::TempDir, session::Storage) {
         let temp = tempfile::tempdir().unwrap();
         let storage = session::Storage::new(Some(temp.path().into()), &server.url).unwrap();
         storage
@@ -695,6 +708,42 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
+        (temp, storage)
+    }
+
+    #[test]
+    fn watch_survives_busy_sessions_and_temporary_errors_then_stops_on_auth_failure() {
+        use crate::test_support::Response;
+        let open = json!({"request": {"id": 42, "status": "open"}});
+        let server = watch_server(vec![
+            Response::json(open.clone()),
+            // The connection drops while the body is read.
+            Response {
+                status: 200,
+                headers: vec![
+                    ("Content-Type".into(), "application/json".into()),
+                    ("Content-Length".into(), "200".into()),
+                ],
+                body: r#"{"request": {"id": 42"#.into(),
+            },
+            Response {
+                status: 429,
+                headers: vec![("Retry-After".into(), "120".into())],
+                body: String::new(),
+            },
+            Response {
+                status: 503,
+                headers: vec![],
+                body: "<html>maintenance</html>".into(),
+            },
+            Response::json(open.clone()),
+            Response {
+                status: 401,
+                headers: vec![],
+                body: "{}".into(),
+            },
+        ]);
+        let (_temp, storage) = watch_storage(&server);
         // A concurrent command holds the session during the first poll.
         let mut held = Some(storage.lock().unwrap());
         let mut emitted = Vec::new();
@@ -716,9 +765,68 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("401"), "{error:#}");
-        // Busy lock, Retry-After, exponential backoff, then the normal interval.
-        assert_eq!(delays, [1, 120, 20, 10, 10]);
-        assert_eq!(emitted, [json!({"request": {"id": 42, "status": "open"}})]);
+        // Busy lock, interval, cut body, Retry-After, exponential backoff, interval.
+        assert_eq!(delays, [1, 10, 10, 120, 40, 10]);
+        assert_eq!(emitted, [open]);
+    }
+
+    #[test]
+    fn watch_stops_on_a_first_failure_and_when_sleep_breaks() {
+        use crate::test_support::Response;
+        let server = watch_server(vec![Response {
+            status: 503,
+            headers: vec![],
+            body: "{}".into(),
+        }]);
+        let (_temp, storage) = watch_storage(&server);
+        let error = watch(
+            &storage,
+            &server.url,
+            42,
+            Duration::from_secs(10),
+            |_| Ok(()),
+            |_| panic!("a failure before the first success must not be retried"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("503"), "{error:#}");
+
+        let server = watch_server(vec![Response::json(json!({"request": {"id": 42}}))]);
+        let (_temp, storage) = watch_storage(&server);
+        let mut emitted = 0;
+        watch(
+            &storage,
+            &server.url,
+            42,
+            Duration::from_secs(10),
+            |_| {
+                emitted += 1;
+                Ok(())
+            },
+            |_| ControlFlow::Break(()),
+        )
+        .unwrap();
+        assert_eq!(emitted, 1);
+
+        // A login page served with 200 is no temporary failure, even after a success.
+        let server = watch_server(vec![
+            Response::json(json!({"request": {"id": 42}})),
+            Response {
+                status: 200,
+                headers: vec![("Content-Type".into(), "text/html".into())],
+                body: "<html>Sign in</html>".into(),
+            },
+        ]);
+        let (_temp, storage) = watch_storage(&server);
+        let error = watch(
+            &storage,
+            &server.url,
+            42,
+            Duration::from_secs(10),
+            |_| Ok(()),
+            |_| ControlFlow::Continue(()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("expected a JSON"), "{error:#}");
     }
 
     #[test]

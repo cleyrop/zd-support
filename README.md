@@ -287,10 +287,12 @@ ressources concernées et diagnostic. Les pièces jointes ne sont pas implément
 - Un verrou empêche la rotation concurrente des jetons. `watch` libère ce verrou
   entre les sondages afin que les autres commandes puissent agir ; si une autre
   commande le détient, `watch` réessaie une seconde plus tard.
-- `watch` survit aux erreurs temporaires (réseau, HTTP 429 et 5xx) : il les signale
-  sur stderr et réessaie avec un délai doublé à chaque échec (au plus 15 minutes,
-  au moins le `Retry-After` reçu). Il s’arrête sur une erreur que réessayer ne
-  corrigerait pas (401, 403, réponse inattendue).
+- Après un premier sondage réussi, `watch` survit aux erreurs temporaires (réseau,
+  coupure en cours de lecture, HTTP 429 et 5xx, y compris lors du renouvellement
+  OAuth) : il les signale sur stderr et réessaie avec un délai doublé à chaque échec,
+  au moins le `Retry-After` reçu, au plus 15 minutes. Il s’arrête sur une erreur que
+  réessayer ne corrigerait pas (401, 403, réponse inattendue), et sur toute erreur
+  du premier sondage, afin qu’un portail ou un ticket erroné échoue immédiatement.
 - Les redirections HTTP et les liens de pagination vers une autre origine sont
   refusés ; seuls Requests et Users/Me sont utilisés pour les appels métier.
 

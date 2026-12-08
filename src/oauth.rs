@@ -286,11 +286,16 @@ fn token_request(client: &Client, origin: &Url, payload: Value) -> Result<Value>
         .json(&payload)
         .send()
         .context("OAuth token request failed; retry login if token delivery is uncertain")?;
-    if !response.status().is_success() {
-        bail!(
-            "OAuth token endpoint returned HTTP {}; check the public client configuration or log in again",
-            response.status()
-        );
+    let status = response.status();
+    if !status.is_success() {
+        // Typed, so that `watch` retries a token refresh refused by a 429 or a 5xx.
+        return Err(crate::api::HttpError::new(
+            status,
+            format!(
+                "OAuth token endpoint returned HTTP {status}; check the public client configuration or log in again"
+            ),
+        )
+        .into());
     }
     let value: Value = response.json().context("Invalid OAuth token response")?;
     Ok(value)

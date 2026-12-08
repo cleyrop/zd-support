@@ -18,7 +18,7 @@ pub struct HttpError {
 }
 
 impl HttpError {
-    fn new(status: StatusCode, message: String) -> Self {
+    pub(crate) fn new(status: StatusCode, message: String) -> Self {
         Self {
             status,
             retry_after: None,
@@ -238,7 +238,14 @@ impl<'a> Api<'a> {
             ""
         };
         let value: Value = response.json().map_err(|e| {
-            anyhow::Error::from(e).context(HttpError::new(status, format!("HTTP {status}: expected a JSON API response (possible login page or proxy challenge){uncertain}")))
+            let message = format!("HTTP {status}: expected a JSON API response (possible login page or proxy challenge){uncertain}");
+            // Typed only for an error status: a 200 whose body read fails stays a
+            // network error, which `watch` retries.
+            if status.is_success() {
+                anyhow::Error::from(e).context(message)
+            } else {
+                anyhow::Error::from(e).context(HttpError::new(status, message))
+            }
         })?;
         if !status.is_success() {
             let detail = serde_json::to_string(&value)?;
