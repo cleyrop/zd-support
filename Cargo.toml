@@ -2,11 +2,10 @@
 name = "zd-support"
 version = "0.4.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100"
 description = "Zendesk Requests CLI for support tickets and public conversations"
 license = "MIT"
 repository = "https://github.com/cleyrop/zd-support"
-homepage = "https://github.com/cleyrop/zd-support"
 readme = "README.md"
 publish = false
 include = ["src/**", "build.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE", "CHANGELOG.md"]
@@ -21,7 +20,6 @@ comfy-table = { version = "7", default-features = false }
 terminal_size = "0.4"
 unicode-width = "0.2"
 directories = "6"
-fs2 = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }

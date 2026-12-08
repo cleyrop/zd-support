@@ -1,6 +1,5 @@
 //! Autonomous updates: HTTPS metadata, GitHub asset digests, SHA256SUMS, atomic install.
 use anyhow::{Context, Result, bail, ensure};
-use fs2::FileExt;
 use reqwest::blocking::Client;
 use semver::Version;
 use serde::Deserialize;
@@ -353,8 +352,7 @@ fn lock_update(destination: &Path) -> Result<File> {
         lock.metadata()?.is_file(),
         "Update lock is not a regular file"
     );
-    lock.try_lock_exclusive()
-        .context("Another self-update is running")?;
+    lock.try_lock().context("Another self-update is running")?;
     Ok(lock)
 }
 

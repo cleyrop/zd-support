@@ -23,7 +23,11 @@ def version():
 
 
 def validate_tag(tag, expected):
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", tag) or tag != f"v{expected}":
+    # Publishing marks the release as latest, and self-update only accepts stable
+    # versions: a prerelease tag would break self-update for every installation.
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        raise ValueError("Release tags must be stable vMAJOR.MINOR.PATCH versions")
+    if tag != f"v{expected}":
         raise ValueError("Tag must match the Cargo.toml version exactly")
 
 
@@ -42,6 +46,10 @@ def stage(target):
     root.mkdir(parents=True)
     shutil.copy2(Path("target") / target / "release/zd-support", root / "zd-support")
     (root / "zd-support").chmod(0o755)
+    if "apple" in target:
+        # Since Rust 1.99, rustc's bundled rust-objcopy cannot load libLLVM on macOS,
+        # so `strip = true` only warns and leaves ~2 MB of symbols. Strip before signing.
+        subprocess.run(["/usr/bin/strip", "-x", str(root / "zd-support")], check=True)
     for name in ("LICENSE", "README.md"):
         shutil.copy2(name, root / name)
     result = subprocess.run(

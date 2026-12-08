@@ -1,5 +1,14 @@
 # Changelog
 
+## Non publié
+
+- `watch` ne s’arrête plus quand une autre commande utilise la session ni sur une
+  erreur temporaire (réseau, 429, 5xx) : nouvelle tentative avec délai croissant.
+- Release : les tags de préversion sont refusés, car `self-update` ne les accepte pas.
+- Compilation avec Rust 1.100 ; correctifs RUSTSEC-2026-0592, 0649 et 0650 (`url`, `serde_json`).
+- Binaires macOS de nouveau débarrassés de leurs symboles (2,4 Mo au lieu de 4,35 Mo).
+- Verrous de fichiers de la bibliothèque standard à la place de `fs2`.
+
 ## 0.4.0 — 2026-11-02
 
 - Ajout de `version` et de `self-update`, avec `--check` et sortie JSON.

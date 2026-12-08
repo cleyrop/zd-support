@@ -58,13 +58,21 @@ impl Server {
                             continue;
                         };
                         let response = handle(request, &base);
+                        // A test may declare a longer Content-Length to simulate a
+                        // connection cut while the body is read.
+                        let length = response
+                            .headers
+                            .iter()
+                            .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                            .map_or_else(|| response.body.len().to_string(), |(_, v)| v.clone());
                         let mut headers = format!(
-                            "HTTP/1.1 {} Test\r\nConnection: close\r\nContent-Length: {}\r\n",
+                            "HTTP/1.1 {} Test\r\nConnection: close\r\nContent-Length: {length}\r\n",
                             response.status,
-                            response.body.len()
                         );
                         for (key, value) in response.headers {
-                            headers.push_str(&format!("{key}: {value}\r\n"));
+                            if !key.eq_ignore_ascii_case("content-length") {
+                                headers.push_str(&format!("{key}: {value}\r\n"));
+                            }
                         }
                         headers.push_str("\r\n");
                         headers.push_str(&response.body);

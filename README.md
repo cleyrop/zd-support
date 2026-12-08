@@ -27,7 +27,7 @@ par `x86_64`. Pour Linux, choisir l’archive `*-unknown-linux-gnu.tar.gz` puis
 utiliser `tar -xzf ARCHIVE`. Les archives incluent les licences des dépendances
 et les sources correspondantes des dépendances MPL.
 
-Pour compiler depuis les sources : Rust 1.90.0, épinglé dans `rust-toolchain.toml`.
+Pour compiler depuis les sources : Rust 1.100.0, épinglé dans `rust-toolchain.toml`.
 Un navigateur est nécessaire uniquement pour le mode OAuth facultatif.
 
 ```sh
@@ -285,7 +285,14 @@ ressources concernées et diagnostic. Les pièces jointes ne sont pas implément
   Un HTTP 403 peut signaler des droits/scopes insuffisants ou un e-mail non vérifié.
   Un 429 indique le `Retry-After` reçu.
 - Un verrou empêche la rotation concurrente des jetons. `watch` libère ce verrou
-  entre les sondages afin que les autres commandes puissent agir.
+  entre les sondages afin que les autres commandes puissent agir ; si une autre
+  commande le détient, `watch` réessaie une seconde plus tard.
+- Après un premier sondage réussi, `watch` survit aux erreurs temporaires (réseau,
+  coupure en cours de lecture, HTTP 429 et 5xx, y compris lors du renouvellement
+  OAuth) : il les signale sur stderr et réessaie avec un délai doublé à chaque échec,
+  au moins le `Retry-After` reçu, au plus 15 minutes. Il s’arrête sur une erreur que
+  réessayer ne corrigerait pas (401, 403, réponse inattendue), et sur toute erreur
+  du premier sondage, afin qu’un portail ou un ticket erroné échoue immédiatement.
 - Les redirections HTTP et les liens de pagination vers une autre origine sont
   refusés ; seuls Requests et Users/Me sont utilisés pour les appels métier.
 

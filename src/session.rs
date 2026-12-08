@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use directories::ProjectDirs;
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -90,7 +89,7 @@ impl Storage {
         }
         let file = options.open(self.dir.join("session.lock"))?;
         private_file(&file)?;
-        file.try_lock_exclusive()
+        file.try_lock()
             .context("Another command is using this portal session; retry when it finishes")?;
         Ok(file)
     }
